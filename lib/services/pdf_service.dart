@@ -12,7 +12,8 @@ class PdfService {
       pw.Font.ttf(await rootBundle.load('assets/fonts/Arial.ttf'));
   static final _fallback = [pw.Font.helvetica()];
   static Future<List<pw.Widget>> _centerHeader(Map<String, Object?> center, pw.Font font) async {
-    final title = (center['name'] ?? 'إليون للمحاسبة').toString();
+    final configuredName = '${center['name'] ?? ''}'.trim();
+    final title = configuredName.isEmpty ? 'إليون للمحاسبة' : configuredName;
     final lines = [
       for (final key in ['phone1', 'phone2', 'tax', 'services'])
         if ('${center[key] ?? ''}'.trim().isNotEmpty) '${center[key]}',
@@ -30,6 +31,12 @@ class PdfService {
       pw.SizedBox(height: 12),
     ];
   }
+  static pw.Widget _centerFooter(Map<String,Object?> center,pw.Font font) => pw.Container(
+    alignment: pw.Alignment.center,
+    padding: const pw.EdgeInsets.only(top: 5),
+    decoration: const pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColor.fromInt(0xffDCE5EB), width: .5))),
+    child: pw.Text('${('${center['name'] ?? ''}').trim().isEmpty ? 'إليون للمحاسبة' : center['name']}  •  ${DateTime.now().toIso8601String().substring(0,10)}',style:pw.TextStyle(font:font,fontSize:8,color:PdfColors.grey700,letterSpacing:0,fontFallback:_fallback)),
+  );
   static Future<void> _showPreview(
     BuildContext context,
     Uint8List bytes,
@@ -91,56 +98,38 @@ class PdfService {
     BuildContext context,
     String person,
     List<Map<String, Object?>> rows,
-    {Map<String, Object?> center = const {}, Map<String, Object?> balances = const {}, Map<String, Object?> walletTotals = const {},}
+    {Map<String, Object?> center = const {}, Map<String, Object?> balances = const {}, Map<String, Object?> walletTotals = const {}, Map<int, List<Map<String, Object?>>> invoiceItems = const {},}
   ) async {
     final doc = pw.Document();
     final font = await _font();
     final centerHeader = await _centerHeader(center, font);
+    final statementData = _statementRows(rows);
     doc.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         theme: pw.ThemeData.withFont(base: font),
         textDirection: pw.TextDirection.rtl,
+        footer: (_) => _centerFooter(center,font),
         build: (_) => [
           ...centerHeader,
           pw.Container(padding: const pw.EdgeInsets.all(12), decoration: pw.BoxDecoration(color: PdfColor.fromHex('#123B5D'), borderRadius: pw.BorderRadius.circular(8)), child: pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [pw.Text('كشف حساب', style: pw.TextStyle(font: font, fontSize: 20, color: PdfColors.white, fontWeight: pw.FontWeight.bold)), pw.Text(person, style: pw.TextStyle(font: font, fontSize: 15, color: PdfColors.white))])),
           pw.SizedBox(height: 18),
-          if (balances.isNotEmpty) pw.Row(children: [
-            _summaryCard('الرصيد ل.س', '${balances['balance_syp'] ?? 0}', font), pw.SizedBox(width: 8),
-            _summaryCard('الرصيد USD', '${balances['balance_usd'] ?? 0}', font),
-          ]),
-          pw.SizedBox(height: 8),
-          pw.Row(children: [
-              _summaryCard('مدفوع عام • ل.س', '${walletTotals['GENERAL_SYP'] ?? 0}', font), pw.SizedBox(width: 5),
-              _summaryCard('مدفوع عام • USD', '${walletTotals['GENERAL_USD'] ?? 0}', font), pw.SizedBox(width: 5),
-              _summaryCard('مدفوع شام • ل.س', '${walletTotals['SHAM_SYP'] ?? 0}', font), pw.SizedBox(width: 5),
-              _summaryCard('مدفوع شام • USD', '${walletTotals['SHAM_USD'] ?? 0}', font),
-          ]),
-          pw.SizedBox(height: 14),
-          pw.Directionality(
-            textDirection: pw.TextDirection.rtl,
-            child: pw.Table.fromTextArray(
-            headers: ['التاريخ', 'البيان والتفاصيل', 'المبلغ', 'العملة'],
-            data: rows
-                .map(
-                  (r) => [
-                    r['created_at'] ?? '',
-                    r['memo'] ?? r['kind'] ?? '',
-                    r['amount'] ?? r['total'] ?? '',
-                    r['currency'] ?? '',
-                  ],
-                )
-                .toList(),
-            headerStyle: pw.TextStyle(font: font, fontSize: 10, color: PdfColors.white, fontWeight: pw.FontWeight.bold, letterSpacing: 0, fontFallback: _fallback),
-            headerDecoration: const pw.BoxDecoration(color: PdfColor.fromInt(0xff176B87)),
-            cellStyle: pw.TextStyle(font: font, fontSize: 9, letterSpacing: 0, fontFallback: _fallback),
-            cellAlignment: pw.Alignment.centerRight,
-            border: pw.TableBorder(horizontalInside: pw.BorderSide(color: PdfColor.fromHex('#DCE5EB'), width: .5)),
-            ),
-          ),
+          ..._statementContent(rows, statementData, invoiceItems, font),
           if (balances.isNotEmpty) ...[
             pw.SizedBox(height: 12),
-            pw.Text('الأرصدة الحالية حسب العملة موضحة أعلاه.', style: pw.TextStyle(font: font, fontSize: 9, color: PdfColors.grey700, letterSpacing: 0, fontFallback: _fallback)),
+            pw.Text('الملخص المالي', style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D'), letterSpacing: 0, fontFallback: _fallback)),
+            pw.SizedBox(height: 6),
+            pw.Row(children: [
+              _summaryCard('الرصيد ل.س', '${balances['balance_syp'] ?? 0}', font), pw.SizedBox(width: 8),
+              _summaryCard('الرصيد USD', '${balances['balance_usd'] ?? 0}', font),
+            ]),
+            pw.SizedBox(height: 6),
+            pw.Row(children: [
+              _summaryCard('عام • ل.س', '${walletTotals['GENERAL_SYP'] ?? 0}', font), pw.SizedBox(width: 5),
+              _summaryCard('عام • USD', '${walletTotals['GENERAL_USD'] ?? 0}', font), pw.SizedBox(width: 5),
+              _summaryCard('شام كاش • ل.س', '${walletTotals['SHAM_SYP'] ?? 0}', font), pw.SizedBox(width: 5),
+              _summaryCard('شام كاش • USD', '${walletTotals['SHAM_USD'] ?? 0}', font),
+            ]),
           ],
         ],
       ),
@@ -148,7 +137,64 @@ class PdfService {
     await _showPreview(context, await doc.save(), 'كشف-$person.pdf', 'معاينة كشف الحساب • $person');
   }
 
+  static List<List<Object?>> _statementRows(List<Map<String, Object?>> rows) {
+    final balances = <String, double>{};
+    return rows.map((r) {
+      final currency = '${r['currency'] ?? 'SYP'}';
+      final signed = (r['balance_delta'] as num?)?.toDouble() ?? 0;
+      final cumulative = (balances[currency] ?? 0) + signed;
+      balances[currency] = cumulative;
+      return [r['created_at'] ?? '', r['kind'] ?? '', r['memo'] ?? '', signed > 0 ? signed : '', signed < 0 ? -signed : '', '${cumulative.toStringAsFixed(2)} $currency'];
+    }).toList();
+  }
+
+  static List<pw.Widget> _statementContent(List<Map<String,Object?>> rows, List<List<Object?>> data, Map<int,List<Map<String,Object?>>> items, pw.Font font) {
+    pw.Table table(List<List<Object?>> values,{bool detail=false,bool header=true})=>pw.Table.fromTextArray(
+      headers: header?(detail?['اسم المادة','الوحدة','الكمية','السعر الإفرادي','الإجمالي']:['التاريخ','النوع','البيان','مدين - عليه','دائن - له','الرصيد التراكمي']):const [],
+      data:values,
+      headerStyle:pw.TextStyle(font:font,fontSize:detail?8:9,color:PdfColors.white,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback),
+      headerDecoration:pw.BoxDecoration(color:detail?const PdfColor.fromInt(0xff47788e):const PdfColor.fromInt(0xff176B87)),
+      cellStyle:pw.TextStyle(font:font,fontSize:detail?8:8,letterSpacing:0,fontFallback:_fallback),
+      cellAlignment:pw.Alignment.centerRight,
+      border:pw.TableBorder(horizontalInside:pw.BorderSide(color:PdfColor.fromHex('#DCE5EB'),width:.5)),
+    );
+    return [
+      pw.Directionality(textDirection:pw.TextDirection.rtl,child:table(const [])),
+      for(var i=0;i<rows.length;i++)...[
+        pw.Directionality(textDirection:pw.TextDirection.rtl,child:table([data[i]],header:false)),
+        if(rows[i]['invoice_id']!=null)...[
+          pw.SizedBox(height:3),
+          pw.Text('بنود الفاتورة رقم ${rows[i]['invoice_id']}',style:pw.TextStyle(font:font,fontSize:8,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
+          pw.Directionality(textDirection:pw.TextDirection.rtl,child:table((items[rows[i]['invoice_id']]??const[]).map((x)=>[x['name']??'',x['unit']??'',x['quantity']??'',x['unit_price']??'',x['line_total']??'']).toList(),detail:true)),
+        ],
+        pw.SizedBox(height:4),
+      ],
+    ];
+  }
+
   static pw.Widget _summaryCard(String label, String value, pw.Font font) => pw.Expanded(child: pw.Container(padding: const pw.EdgeInsets.all(10), decoration: pw.BoxDecoration(color: PdfColor.fromHex('#EEF4F7'), borderRadius: pw.BorderRadius.circular(6)), child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.center, children: [pw.Text(label, style: pw.TextStyle(font: font, fontSize: 9, color: PdfColor.fromHex('#526575'))), pw.SizedBox(height: 4), pw.Text(value, style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D')))])));
+
+  static Future<void> showMtnVehiclePreview(BuildContext context,Map<String,Object?> vehicle,Map<String,Object?> stats,List<Map<String,Object?>> jobs,List<Map<String,Object?>> stock,List<Map<String,Object?>> expenses,{Map<String,Object?> center=const{}}) async {
+    final font=await _font(),doc=pw.Document(),header=await _centerHeader(center,font);
+    pw.Widget table(List<String> headers,List<List<Object?>> data)=>pw.Directionality(textDirection:pw.TextDirection.rtl,child:pw.Table.fromTextArray(
+      headers:headers,data:data,headerStyle:pw.TextStyle(font:font,fontSize:8,color:PdfColors.white,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback),headerDecoration:const pw.BoxDecoration(color:PdfColor.fromInt(0xff176B87)),cellStyle:pw.TextStyle(font:font,fontSize:8,letterSpacing:0,fontFallback:_fallback),cellAlignment:pw.Alignment.centerRight,border:pw.TableBorder(horizontalInside:pw.BorderSide(color:PdfColor.fromHex('#DCE5EB'),width:.5)),
+    ));
+    final weekday=(String value){final day=DateTime.tryParse(value)?.weekday;return switch(day){1=>'الاثنين',2=>'الثلاثاء',3=>'الأربعاء',4=>'الخميس',5=>'الجمعة',6=>'السبت',7=>'الأحد',_=>''};};
+    doc.addPage(pw.MultiPage(pageFormat:PdfPageFormat.a4,theme:pw.ThemeData.withFont(base:font),textDirection:pw.TextDirection.rtl,footer:(_)=>_centerFooter(center,font),build:(_)=>[
+      ...header,
+      pw.Text('تقرير السيارة • ${vehicle['name']} • ${vehicle['plate']??''}',style:pw.TextStyle(font:font,fontSize:18,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
+      pw.Text('الموديل: ${vehicle['model']??''} • اللون: ${vehicle['color']??''} • ${vehicle['notes']??''}',style:pw.TextStyle(font:font,fontSize:9,letterSpacing:0,fontFallback:_fallback)),
+      pw.SizedBox(height:8),
+      table(['عدد الرحلات','إجمالي كمية المهمة','إجمالي الدبو','مصاريف ل.س','مصاريف USD','نسبة آخر توزيع','حصة آخر توزيع'],[[stats['trip_count']??0,stats['task_total']??0,stats['dabo_total']??0,stats['expenses_syp']??0,stats['expenses_usd']??0,'${stats['last_ratio']??0}%','${stats['last_share']??0}']]),
+      pw.SizedBox(height:12),pw.Text('سجلات المهمات',style:pw.TextStyle(font:font,fontSize:13,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
+      table(['التاريخ','اليوم','السائق','المعاون','كمية المهمة','كمية الدبو','المحاسبة'],jobs.map((j)=>[j['job_date']??'',weekday('${j['job_date']}'),j['driver_name']??'',j['assistant_name']??'',j['task_qty']??0,j['actual_dabol_qty']??0,j['settled']==1?'محاسَب':'غير محاسَب']).toList()),
+      pw.SizedBox(height:12),pw.Text('إيرادات المخزون المرتبطة بالمهمات',style:pw.TextStyle(font:font,fontSize:13,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
+      table(['المهمة','المادة / المستودع','الكمية','التاريخ'],stock.map((x)=>[x['job_id']??'', '${x['product_name']??''} / ${x['warehouse_name']??''}',x['quantity']??0,x['created_at']??'']).toList()),
+      pw.SizedBox(height:12),pw.Text('مصاريف السيارة',style:pw.TextStyle(font:font,fontSize:13,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
+      table(['التاريخ','السبب','المبلغ','الصندوق'],expenses.map((x)=>[x['created_at']??'',x['memo']??'','${x['amount']??0} ${x['currency']??''}',x['cashbox']??'']).toList()),
+    ]));
+    await _showPreview(context,await doc.save(),'تقرير-سيارة-${vehicle['name']}.pdf','تقرير السيارة • ${vehicle['name']}');
+  }
 
   static Future<void> showInvoicePreview(
     BuildContext context,
@@ -165,6 +211,7 @@ class PdfService {
         pageFormat: PdfPageFormat.a4,
         theme: pw.ThemeData.withFont(base: font),
         textDirection: pw.TextDirection.rtl,
+        footer: (_) => _centerFooter(center,font),
         build: (_) => [
           ...centerHeader,
           pw.Text(

@@ -7,7 +7,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'elyon_accounting'));
   @override
-  int get schemaVersion => 10;
+  int get schemaVersion => 12;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -16,14 +16,25 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(sql);
           }
           for (final sql in _mtnSchema) { await customStatement(sql); }
+          await customStatement('CREATE TABLE warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)');
+          await customStatement("INSERT INTO warehouses(name) VALUES('المستودع الرئيسي')");
+          await customStatement('CREATE TABLE warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
+          await customStatement('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) SELECT 1,id,quantity FROM products WHERE quantity>0');
+          await customStatement('CREATE TABLE mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT)');
           await customStatement(
             "INSERT INTO units(name) VALUES ('متر'),('متر مربع'),('قطعة'),('كغ'),('لتر'),('طن'),('علبة')",
           );
           await customStatement(
             "INSERT INTO expense_categories(name,is_default) VALUES ('المصاريف التشغيلية',1)",
           );
+          await customStatement("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد MTN')");
+          await customStatement("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
         },
         onUpgrade: (m, from, to) async {
+          Future<void> addColumnIfMissing(String table,String column,String sql) async {
+            final columns=await customSelect('PRAGMA table_info($table)').get();
+            if(!columns.any((x)=>x.data['name']==column))await customStatement(sql);
+          }
           if (from < 2) {
             await customStatement(
                 'ALTER TABLE persons ADD COLUMN balance_sham REAL NOT NULL DEFAULT 0');
@@ -93,6 +104,34 @@ class AppDatabase extends _$AppDatabase {
               await customStatement("UPDATE cash_movements SET invoice_id=? WHERE invoice_id IS NULL AND (memo=? OR memo=? OR memo=? OR memo=? OR memo=?)", [invoice['id'], 'فاتورة رقم ${invoice['id']}', 'دفعة أولى للفاتورة رقم ${invoice['id']}', 'فاتورة معدلة ${invoice['id']}', 'دفعة أولى للفاتورة المعدلة ${invoice['id']}', 'الفاتورة ${invoice['id']}']);
             }
           }
+          if (from < 11) {
+            await customStatement('CREATE TABLE IF NOT EXISTS warehouses(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)');
+            await customStatement("INSERT OR IGNORE INTO warehouses(name) VALUES('المستودع الرئيسي')");
+            await customStatement('CREATE TABLE IF NOT EXISTS warehouse_product_stock(warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),product_id INTEGER NOT NULL REFERENCES products(id),quantity REAL NOT NULL DEFAULT 0,PRIMARY KEY(warehouse_id,product_id))');
+            await customStatement('INSERT OR IGNORE INTO warehouse_product_stock(warehouse_id,product_id,quantity) SELECT (SELECT id FROM warehouses ORDER BY id LIMIT 1),id,quantity FROM products WHERE quantity>0');
+            await customStatement('CREATE TABLE IF NOT EXISTS mtn_vehicle_refuels(id INTEGER PRIMARY KEY AUTOINCREMENT,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,quantity REAL NOT NULL,refuel_date TEXT NOT NULL,memo TEXT)');
+            await addColumnIfMissing('mtn_revenues','movement_type','ALTER TABLE mtn_revenues ADD COLUMN movement_type TEXT NOT NULL DEFAULT \'مالي\'');
+            await addColumnIfMissing('mtn_revenues','product_id','ALTER TABLE mtn_revenues ADD COLUMN product_id INTEGER');
+            await addColumnIfMissing('mtn_revenues','warehouse_id','ALTER TABLE mtn_revenues ADD COLUMN warehouse_id INTEGER');
+            await addColumnIfMissing('mtn_revenues','quantity','ALTER TABLE mtn_revenues ADD COLUMN quantity REAL NOT NULL DEFAULT 0');
+          }
+          if (from < 12) {
+            await addColumnIfMissing('mtn_driver_jobs','assistant_name','ALTER TABLE mtn_driver_jobs ADD COLUMN assistant_name TEXT');
+            await addColumnIfMissing('mtn_driver_jobs','vehicle_id','ALTER TABLE mtn_driver_jobs ADD COLUMN vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL');
+            await addColumnIfMissing('mtn_revenues','vehicle_id','ALTER TABLE mtn_revenues ADD COLUMN vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL');
+            await addColumnIfMissing('mtn_revenues','job_id','ALTER TABLE mtn_revenues ADD COLUMN job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL');
+            await addColumnIfMissing('mtn_expenses','cashbox','ALTER TABLE mtn_expenses ADD COLUMN cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\'');
+            await customStatement('CREATE TABLE IF NOT EXISTS mtn_revenue_distributions(id INTEGER PRIMARY KEY AUTOINCREMENT,revenue_id INTEGER NOT NULL REFERENCES mtn_revenues(id) ON DELETE CASCADE,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,trip_count INTEGER NOT NULL,ratio REAL NOT NULL,share REAL NOT NULL)');
+            await customStatement("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد MTN')");
+            await customStatement("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد مخزون')");
+            final vehicleRows=await customSelect('SELECT name,plate FROM mtn_vehicles').get();
+            for(final row in vehicleRows){
+              final plate='${row.data['plate']??''}'.trim();
+              final categoryName='مصاريف سيارة - ${row.data['name']}${plate.isEmpty?'':' ($plate)'}';
+              await customStatement('INSERT OR IGNORE INTO mtn_expense_categories(name) VALUES(?)',[categoryName]);
+              await customStatement('INSERT OR IGNORE INTO expense_categories(name) VALUES(?)',[categoryName]);
+            }
+          }
         },
       );
 
@@ -121,12 +160,13 @@ class AppDatabase extends _$AppDatabase {
   static const _mtnSchema = <String>[
     'CREATE TABLE IF NOT EXISTS mtn_vehicles(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,plate TEXT,color TEXT,model TEXT,notes TEXT)',
     'CREATE TABLE IF NOT EXISTS mtn_drivers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT,assistant_name TEXT,assistant_phone TEXT)',
-    'CREATE TABLE IF NOT EXISTS mtn_driver_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,driver_id INTEGER NOT NULL REFERENCES mtn_drivers(id),job_date TEXT NOT NULL,task_qty REAL NOT NULL,actual_dabol_qty REAL NOT NULL,settled INTEGER NOT NULL DEFAULT 0)',
+    'CREATE TABLE IF NOT EXISTS mtn_driver_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,driver_id INTEGER NOT NULL REFERENCES mtn_drivers(id),job_date TEXT NOT NULL,task_qty REAL NOT NULL,actual_dabol_qty REAL NOT NULL,settled INTEGER NOT NULL DEFAULT 0,assistant_name TEXT,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL)',
     'CREATE TABLE IF NOT EXISTS mtn_driver_payments(id INTEGER PRIMARY KEY AUTOINCREMENT,driver_id INTEGER NOT NULL REFERENCES mtn_drivers(id),amount REAL NOT NULL,currency TEXT NOT NULL,job_ids TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
     'CREATE TABLE IF NOT EXISTS mtn_revenue_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
-    'CREATE TABLE IF NOT EXISTS mtn_revenues(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE IF NOT EXISTS mtn_revenues(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,movement_type TEXT NOT NULL DEFAULT \'مالي\',product_id INTEGER,warehouse_id INTEGER,quantity REAL NOT NULL DEFAULT 0,vehicle_id INTEGER REFERENCES mtn_vehicles(id) ON DELETE SET NULL,job_id INTEGER REFERENCES mtn_driver_jobs(id) ON DELETE SET NULL)',
     'CREATE TABLE IF NOT EXISTS mtn_expense_categories(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)',
-    'CREATE TABLE IF NOT EXISTS mtn_expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+    'CREATE TABLE IF NOT EXISTS mtn_expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,category_id INTEGER NOT NULL,amount REAL NOT NULL,currency TEXT NOT NULL,memo TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,cashbox TEXT NOT NULL DEFAULT \'GENERAL_SYP\')',
+    'CREATE TABLE IF NOT EXISTS mtn_revenue_distributions(id INTEGER PRIMARY KEY AUTOINCREMENT,revenue_id INTEGER NOT NULL REFERENCES mtn_revenues(id) ON DELETE CASCADE,vehicle_id INTEGER NOT NULL REFERENCES mtn_vehicles(id) ON DELETE CASCADE,trip_count INTEGER NOT NULL,ratio REAL NOT NULL,share REAL NOT NULL)',
   ];
 
   Future<List<Map<String, Object?>>> rows(
@@ -168,8 +208,8 @@ class AppDatabase extends _$AppDatabase {
             [Variable(amount), Variable(amount), Variable(direction), Variable(person)]);
         final signed = direction == 'له' ? amount : -amount;
         await exec(
-            "INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES('ديون قديمة',?,?,?,'ديون قديمة')",
-            [Variable(person), Variable(amount), Variable(currency)]);
+            "INSERT INTO vouchers(kind,person_id,amount,currency,memo) VALUES('ديون قديمة',?,?,?,?)",
+            [Variable(person), Variable(amount), Variable(currency), Variable('ديون قديمة • $direction')]);
         await exec('UPDATE persons SET $balance=$balance+? WHERE id=?',
             [Variable(signed), Variable(person)]);
       });
@@ -191,6 +231,24 @@ class AppDatabase extends _$AppDatabase {
   Future<void> saveSetting(String key, String value) async => exec(
       'INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)',
       [Variable(key), Variable(value)]);
+
+  Future<void> resetAllData() async => transaction(() async {
+    const tables = [
+      'invoice_payments','invoice_items','cash_movements','vouchers','invoices',
+      'mtn_revenue_distributions',
+      'warehouse_product_stock',
+      'employee_transactions','employees','expenses','revenues','expense_categories',
+      'products','persons','units','mtn_vehicle_refuels','mtn_driver_payments',
+      'mtn_driver_jobs','mtn_drivers','mtn_vehicles','mtn_revenues',
+      'mtn_expenses','mtn_revenue_categories','mtn_expense_categories','warehouses','app_settings',
+    ];
+    for (final table in tables) { await exec('DELETE FROM $table'); }
+    await exec('DELETE FROM sqlite_sequence');
+    await exec("INSERT INTO units(name) VALUES ('متر'),('متر مربع'),('قطعة'),('كغ'),('لتر'),('طن'),('علبة')");
+    await exec("INSERT INTO expense_categories(name,is_default) VALUES ('المصاريف التشغيلية',1)");
+    await exec("INSERT INTO warehouses(name) VALUES('المستودع الرئيسي')");
+    await exec("INSERT OR IGNORE INTO mtn_revenue_categories(name) VALUES('إيراد MTN'),('إيراد مخزون')");
+  });
   Future<void> addProduct(
     String name,
     String code,
@@ -217,6 +275,8 @@ class AppDatabase extends _$AppDatabase {
             Variable(quantity),
           ],
         );
+        final productId=(await rows('SELECT last_insert_rowid() AS id')).first['id'];
+        await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=excluded.quantity',[Variable(productId),Variable(quantity)]);
       });
   Future<void> updateProduct(
           {required int id,
@@ -351,6 +411,7 @@ class AppDatabase extends _$AppDatabase {
               'UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?',
               [Variable(q), Variable(i['product'])],
             );
+            await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(i['product']),Variable(q*stockDirection)]);
           }
           if (kind == 'توريد')
             await exec(
@@ -403,7 +464,10 @@ class AppDatabase extends _$AppDatabase {
         final available = await rows('SELECT quantity FROM products WHERE id=?', [Variable(item['product_id'])]);
         if ((available.first['quantity'] as num).toDouble() < qty) throw Exception('لا يمكن عكس الفاتورة بعد استهلاك الكمية من المستودع');
       }
-      if (oldDirection != 0) await exec('UPDATE products SET quantity=quantity ${oldDirection < 0 ? '+' : '-'} ? WHERE id=?', [Variable(qty), Variable(item['product_id'])]);
+      if (oldDirection != 0) {
+        await exec('UPDATE products SET quantity=quantity ${oldDirection < 0 ? '+' : '-'} ? WHERE id=?', [Variable(qty), Variable(item['product_id'])]);
+        await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(item['product_id']),Variable(qty*(oldDirection < 0 ? 1 : -1))]);
+      }
       if (invoice['kind'] == 'توريد' && item['previous_cost_price'] != null && item['previous_sale_price'] != null) {
         final current = await rows('SELECT cost_price,sale_price FROM products WHERE id=?', [Variable(item['product_id'])]);
         if ((current.first['cost_price'] as num).toDouble() == (item['cost_price'] as num).toDouble() && (current.first['sale_price'] as num).toDouble() == (item['unit_price'] as num).toDouble()) {
@@ -489,7 +553,10 @@ class AppDatabase extends _$AppDatabase {
       final effectiveCost = kind == 'توريد' && gross > 0 ? rawCost * (gross - discount) / gross : rawCost;
       final before = kind == 'توريد' ? (await rows('SELECT cost_price,sale_price FROM products WHERE id=?', [Variable(item['product'])])).first : <String,Object?>{};
       await exec('INSERT INTO invoice_items(invoice_id,product_id,quantity,unit_price,cost_price,line_total,previous_cost_price,previous_sale_price) VALUES(?,?,?,?,?,?,?,?)', [Variable(id), Variable(item['product']), Variable(qty), Variable(price), Variable(effectiveCost), Variable(qty * price), Variable(before['cost_price']), Variable(before['sale_price'])]);
-      if (stockDirection != 0) await exec('UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?', [Variable(qty), Variable(item['product'])]);
+      if (stockDirection != 0) {
+        await exec('UPDATE products SET quantity=quantity ${stockDirection < 0 ? '-' : '+'} ? WHERE id=?', [Variable(qty), Variable(item['product'])]);
+        await exec('INSERT INTO warehouse_product_stock(warehouse_id,product_id,quantity) VALUES((SELECT id FROM warehouses ORDER BY id LIMIT 1),?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity',[Variable(item['product']),Variable(qty*stockDirection)]);
+      }
       if (kind == 'توريد') await exec('UPDATE products SET cost_price=?,sale_price=? WHERE id=?', [Variable(effectiveCost), Variable(price), Variable(item['product'])]);
     }
     final paid = payments.fold<double>(0, (sum, p) {
@@ -636,9 +703,9 @@ class AppDatabase extends _$AppDatabase {
     await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable('مناقلة من $fromName'), Variable(amount), Variable(currency), Variable(to), Variable('مناقلة $amount $label من صندوق $fromName')]);
   });
 
-  Future<void> recordDriverJob(int driver, String date, double taskQty, double actualQty) async => exec(
-    'INSERT INTO mtn_driver_jobs(driver_id,job_date,task_qty,actual_dabol_qty) VALUES(?,?,?,?)',
-    [Variable(driver), Variable(date), Variable(taskQty), Variable(actualQty)],
+  Future<void> recordDriverJob(int driver, String date, double taskQty, double actualQty, {required String assistant, required int vehicle}) async => exec(
+    'INSERT INTO mtn_driver_jobs(driver_id,job_date,task_qty,actual_dabol_qty,assistant_name,vehicle_id) VALUES(?,?,?,?,?,?)',
+    [Variable(driver), Variable(date), Variable(taskQty), Variable(actualQty), Variable(assistant), Variable(vehicle)],
   );
 
   Future<void> payDriverJobs({required int driver, required List<int> jobs, required double amount, required String currency, String cashbox = 'GENERAL_SYP'}) async => transaction(() async {
@@ -656,16 +723,34 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> saveMtnMovement({required bool revenue, required int category, required double amount, required String currency, required String memo, DateTime? date, String cashbox = 'GENERAL_SYP'}) async => transaction(() async {
     _validateWallet(cashbox, currency);
-    final table = revenue ? 'mtn_revenues' : 'mtn_expenses';
-    await exec('INSERT INTO $table(category_id,amount,currency,memo,created_at) VALUES(?,?,?,?,?)', [Variable(category), Variable(amount), Variable(currency), Variable(memo), Variable((date ?? DateTime.now()).toIso8601String())]);
+    if(amount<=0) throw Exception('أدخل مبلغاً صحيحاً');
+    final stamp=(date ?? DateTime.now()).toIso8601String();
+    if(revenue) {
+      await exec('INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type) VALUES(?,?,?,?,?,\'مالي\')', [Variable(category), Variable(amount), Variable(currency), Variable(memo), Variable(stamp)]);
+    } else {
+      await exec('INSERT INTO mtn_expenses(category_id,amount,currency,memo,created_at,cashbox) VALUES(?,?,?,?,?,?)', [Variable(category), Variable(amount), Variable(currency), Variable(memo), Variable(stamp),Variable(cashbox)]);
+    }
     await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)', [Variable(revenue ? 'إيراد MTN' : 'مصروف MTN'), Variable(revenue ? amount : -amount), Variable(currency), Variable(cashbox), Variable(memo)]);
-    if (revenue) await exec('INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)', [Variable(amount), Variable(currency), Variable('MTN • $memo'), Variable((date ?? DateTime.now()).toIso8601String())]);
+    if (revenue) await exec('INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)', [Variable(amount), Variable(currency), Variable('MTN • $memo'), Variable(stamp)]);
     else {
       final type = await rows('SELECT name FROM mtn_expense_categories WHERE id=?', [Variable(category)]);
       if (type.isEmpty) throw Exception('نوع المصروف غير موجود');
       final typeName = '${type.first['name']}';
       await exec('INSERT OR IGNORE INTO expense_categories(name) VALUES(?)', [Variable(typeName)]);
-      await exec('INSERT INTO expenses(category_id,amount,currency,memo,created_at) SELECT id,?,?,?,? FROM expense_categories WHERE name=?', [Variable(amount), Variable(currency), Variable('MTN • $memo'), Variable((date ?? DateTime.now()).toIso8601String()), Variable(typeName)]);
+      await exec('INSERT INTO expenses(category_id,amount,currency,memo,created_at) SELECT id,?,?,?,? FROM expense_categories WHERE name=?', [Variable(amount), Variable(currency), Variable('MTN • $memo'), Variable(stamp), Variable(typeName)]);
+    }
+  });
+
+  Future<void> saveMtnRevenueDistribution({required int category,required double amount,required String currency,required String cashbox,required String memo,required DateTime date,required String periodStart,required List<Map<String,Object?>> allocations}) async=>transaction(()async{
+    _validateWallet(cashbox,currency);
+    if(amount<=0||allocations.isEmpty) throw Exception('لا توجد رحلات لتوزيع الإيراد');
+    final stamp=date.toIso8601String();
+    await exec("INSERT INTO mtn_revenues(category_id,amount,currency,memo,created_at,movement_type) VALUES(?,?,?,?,?,'مالي')",[Variable(category),Variable(amount),Variable(currency),Variable('توزيع إيراد MTN • الفترة $periodStart – ${stamp.substring(0,10)} • $memo'),Variable(stamp)]);
+    final revenueId=(await rows('SELECT last_insert_rowid() id')).first['id'];
+    await exec('INSERT INTO cash_movements(kind,amount,currency,cashbox,memo) VALUES(?,?,?,?,?)',[const Variable('إيراد MTN'),Variable(amount),Variable(currency),Variable(cashbox),Variable(memo)]);
+    await exec('INSERT INTO revenues(amount,currency,memo,created_at) VALUES(?,?,?,?)',[Variable(amount),Variable(currency),Variable('MTN • $memo'),Variable(stamp)]);
+    for(final a in allocations){
+      await exec('INSERT INTO mtn_revenue_distributions(revenue_id,vehicle_id,trip_count,ratio,share) VALUES(?,?,?,?,?)',[Variable(revenueId),Variable(a['vehicle_id']),Variable(a['trip_count']),Variable(a['ratio']),Variable(a['share'])]);
     }
   });
   Future<void> saveEmployeeMove(

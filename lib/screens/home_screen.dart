@@ -151,6 +151,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               return const Center(child: CircularProgressIndicator());
             final values = {for (final r in s.data!) r['key']: r['value']};
             final keys = <String, String>{
+              'name': 'اسم المركز',
               'phone1': 'رقم الاتصال الأول',
               'phone2': 'رقم الاتصال الثاني',
               'tax': 'الرقم الضريبي',
@@ -180,7 +181,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                           content: Text('تُحفظ كل قيمة عند مغادرة الحقل'))),
-                  child: const Text('تم'))
+                  child: const Text('تم')),
+              const SizedBox(height: 28),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.delete_forever_outlined, color: Colors.red),
+                label: const Text('تصفير بيانات البرنامج'),
+                style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                onPressed: () async {
+                  final code = TextEditingController();
+                  final accepted = await showDialog<bool>(context: context, builder: (d) => AlertDialog(
+                    title: const Text('تأكيد تصفير بيانات البرنامج'),
+                    content: TextField(controller: code, obscureText: true, decoration: const InputDecoration(labelText: 'رمز التصفير', border: OutlineInputBorder())),
+                    actions: [TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('متابعة'))],
+                  ));
+                  if (accepted == true) {
+                    if (code.text == 'elyon54321') {
+                      await db.resetAllData();
+                      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تصفير البيانات وإعادة تهيئة النظام')));
+                    } else if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('رمز التصفير غير صحيح'), backgroundColor: Colors.red));
+                    }
+                  }
+                  code.dispose();
+                },
+              ),
             ]);
           });
 
@@ -799,6 +823,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             SizedBox(width: 100, child: _input(lineData[i]['price'] as TextEditingController, 'السعر', numeric: true, onChanged: (_) => refresh(() {}))),
             IconButton(onPressed: () => refresh(() => lineData.removeAt(i)), icon: const Icon(Icons.delete_outline)),
           ]),
+          _metric('إجمالي الفاتورة', '$gross ${settings['currency']}'),
+          _metric('الصافي بعد الخصم', '$total ${settings['currency']}'),
           const SizedBox(height: 8),
           FilledButton.icon(icon: const Icon(Icons.payments_outlined), label: Text('تسجيل دفعة • ${payments.length} حركة'), onPressed: () async {
             final entered = await _showInvoicePayments(dialogContext: ctx, invoiceCurrency: '${settings['currency']}', invoiceTotal: total, initial: payments);
@@ -1189,7 +1215,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           final person = p.data!.first;
           return FutureBuilder<List<Map<String, Object?>>>(
             future: db.rows(
-              "SELECT i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END AS amount,i.currency,i.created_at,'فاتورة رقم ' || i.id || ' • إجمالي صافي ' || i.total || ' • مسدد ' || i.first_payment || ' • متبقي ' || CASE WHEN i.payment='نقدي' THEN 0 ELSE (i.total-i.first_payment) END || CASE WHEN i.discount>0 THEN ' • خصم ' || i.discount ELSE '' END || CASE WHEN i.first_payment>0 THEN ' • تفاصيل الدفعات: ' || COALESCE((SELECT group_concat(ip.wallet || ': ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' (يعادل ' || ip.invoice_amount || ' ' || i.currency || CASE WHEN ip.exchange_rate IS NOT NULL THEN '، سعر ' || ip.exchange_rate ELSE '' END || ')', '، ') FROM invoice_payments ip WHERE ip.invoice_id=i.id),'') ELSE '' END || ' • ' || COALESCE((SELECT group_concat(p.name || ' × ' || ii.quantity || ' @ ' || ii.unit_price, '، ') FROM invoice_items ii JOIN products p ON p.id=ii.product_id WHERE ii.invoice_id=i.id),'') AS memo FROM invoices i WHERE i.person_id=? UNION ALL SELECT v.kind,v.amount,v.currency,v.created_at,COALESCE(v.memo,'') || CASE WHEN v.exchange_rate IS NOT NULL THEN ' • سعر صرف ' || v.exchange_rate || ' • معادل ' || v.converted_amount || ' ' || v.converted_currency ELSE '' END AS memo FROM vouchers v WHERE v.person_id=? ORDER BY created_at ASC",
+              "SELECT i.id invoice_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END AS amount,i.currency,i.created_at,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || ' • متبقي ' || CASE WHEN i.payment='نقدي' THEN 0 ELSE (i.total-i.first_payment) END || CASE WHEN i.discount>0 THEN ' • خصم ' || i.discount ELSE '' END || CASE WHEN i.first_payment>0 THEN ' • تفاصيل الدفعات: ' || COALESCE((SELECT group_concat(ip.wallet || ': ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' (يعادل ' || ip.invoice_amount || ' ' || i.currency || CASE WHEN ip.exchange_rate IS NOT NULL THEN '، سعر ' || ip.exchange_rate ELSE '' END || ')', '، ') FROM invoice_payments ip WHERE ip.invoice_id=i.id),'') ELSE '' END AS memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END AS balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL invoice_id,v.kind,COALESCE(v.converted_amount,v.amount) amount,CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END currency,v.created_at,COALESCE(v.memo,'') || CASE WHEN v.exchange_rate IS NOT NULL THEN ' • سعر صرف ' || v.exchange_rate || ' • معادل ' || v.converted_amount || ' ' || v.converted_currency ELSE '' END AS memo,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%له%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END AS balance_delta FROM vouchers v WHERE v.person_id=? ORDER BY created_at ASC",
               [Variable(selectedPerson!), Variable(selectedPerson!)],
             ),
             builder: (c, s) {
@@ -1211,6 +1237,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       onPressed: () async {
                         final settings = await db.rows('SELECT key,value FROM app_settings');
                         final walletTotals = await db.rows("SELECT ip.wallet,SUM(CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN ip.amount WHEN i.kind IN ('توريد','مرتجع مبيعات','سماح مبيعات') THEN -ip.amount ELSE 0 END) AS amount FROM invoice_payments ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.person_id=? GROUP BY ip.wallet", [Variable(selectedPerson!)]);
+                        final invoiceIds = s.data!.where((r)=>r['invoice_id']!=null).map((r)=>r['invoice_id'] as int).toList();
+                        final invoiceItems=<int,List<Map<String,Object?>>>{};
+                        for(final id in invoiceIds){invoiceItems[id]=await db.rows('SELECT p.name,u.name AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id',[Variable(id)]);}
                         await PdfService.showStatementPreview(
                           context,
                           person['name'].toString(),
@@ -1218,6 +1247,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           center: {for (final r in settings) '${r['key']}': r['value']},
                           balances: person,
                           walletTotals: {for (final row in walletTotals) '${row['wallet']}': row['amount']},
+                          invoiceItems: invoiceItems,
                         );
                       },
                       icon: const Icon(Icons.picture_as_pdf),
@@ -1228,7 +1258,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ? _empty()
                         : Column(children: [
                             Expanded(child: ListView(
-                              children: s.data!.where((r) => '${r['memo']} ${r['kind']}'.toLowerCase().contains(listSearch.toLowerCase())).map((r) => _row(db, r)).toList(),
+                              children: _statementMovementCards(db,s.data!),
                             )),
                             Padding(padding: const EdgeInsets.all(10), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في كشف الحساب', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v)))
                           ]),
@@ -1239,6 +1269,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           );
         },
       );
+
+  List<Widget> _statementMovementCards(AppDatabase db,List<Map<String,Object?>> rows) {
+    final cumulative=<String,double>{};
+    final widgets=<Widget>[];
+    for(final r in rows){
+      final currency='${r['currency']??'SYP'}';
+      final delta=(r['balance_delta'] as num?)?.toDouble()??0;
+      final balance=(cumulative[currency]??0)+delta;
+      cumulative[currency]=balance;
+      if(!'${r['memo']} ${r['kind']}'.toLowerCase().contains(listSearch.toLowerCase()))continue;
+      widgets.add(Column(children:[
+        Card(child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(
+          columns:const[DataColumn(label:Text('التاريخ')),DataColumn(label:Text('النوع')),DataColumn(label:Text('البيان')),DataColumn(label:Text('مدين - عليه')),DataColumn(label:Text('دائن - له')),DataColumn(label:Text('الرصيد التراكمي'))],
+          rows:[DataRow(cells:[DataCell(Text('${r['created_at']??''}')),DataCell(Text('${r['kind']??''}')),DataCell(SizedBox(width:220,child:Text('${r['memo']??''}',maxLines:2,overflow:TextOverflow.ellipsis))),DataCell(Text(delta>0?'$delta $currency':'')),DataCell(Text(delta<0?'${-delta} $currency':'')),DataCell(Text('${balance.toStringAsFixed(2)} $currency')),]),],
+        ))),
+        if(r['invoice_id']!=null) FutureBuilder<List<Map<String,Object?>>>(future:db.rows('SELECT p.name,u.name AS unit,ii.quantity,ii.unit_price,ii.line_total FROM invoice_items ii JOIN products p ON p.id=ii.product_id JOIN units u ON u.id=p.unit_id WHERE ii.invoice_id=? ORDER BY ii.id',[Variable(r['invoice_id'])]),builder:(c,it)=>it.hasData?Card(margin:const EdgeInsetsDirectional.only(start:28,bottom:8),child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:DataTable(columns:const[DataColumn(label:Text('اسم المادة')),DataColumn(label:Text('الوحدة')),DataColumn(label:Text('الكمية')),DataColumn(label:Text('السعر الإفرادي')),DataColumn(label:Text('الإجمالي'))],rows:it.data!.map((x)=>DataRow(cells:[DataCell(Text('${x['name']}')),DataCell(Text('${x['unit']}')),DataCell(Text('${x['quantity']}')),DataCell(Text('${x['unit_price']}')),DataCell(Text('${x['line_total']}'))])).toList()))):const SizedBox.shrink()),
+      ]));
+    }
+    return widgets;
+  }
   Widget _employeeDetails(
     AppDatabase db,
   ) =>
