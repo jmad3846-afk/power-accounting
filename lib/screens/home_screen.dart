@@ -131,7 +131,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           'SELECT e.*,c.name AS category FROM expenses e JOIN expense_categories c ON c.id=e.category_id ORDER BY e.id DESC',
         );
       case Module.revenues:
-        return db.rows('SELECT * FROM revenues ORDER BY id DESC');
+        return db.rows('SELECT r.*,c.name AS category FROM revenues r LEFT JOIN revenue_categories c ON c.id=r.category_id ORDER BY r.id DESC');
       case Module.cash:
         return db.rows('SELECT * FROM cash_movements ORDER BY id DESC');
       case Module.units:
@@ -176,6 +176,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         decoration: InputDecoration(
                             labelText: e.value,
                             border: const OutlineInputBorder()),
+                        onChanged: (v) => db.saveSetting(e.key, v),
                         onFieldSubmitted: (v) => db.saveSetting(e.key, v))),
               FilledButton(
                   onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
@@ -528,9 +529,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 if (active == Module.persons || active == Module.products)
                   OutlinedButton(
                       onPressed: () => active == Module.persons
-                          ? _approveBalances(db)
+                          ? _approvePersonBalances(db)
                           : _approveStock(db),
-                      child: const Text('الأرصدة الافتتاحية')),
+                      child: const Text('اعتماد الأرصدة الافتتاحية')),
+                if (active == Module.cash)
+                  OutlinedButton(onPressed: () => _approveBalances(db), child: const Text('اعتماد أرصدة الصناديق')),
+                if (active == Module.expenses || active == Module.revenues)
+                  OutlinedButton.icon(onPressed: () => _addGeneralCategory(db, revenue: active == Module.revenues), icon: const Icon(Icons.category_outlined), label: const Text('إضافة نوع')),
                 const SizedBox(width: 8),
                 if (active != Module.cash && active != Module.reports && active != Module.statistics && active != Module.mtn)
                   FilledButton.icon(
@@ -541,6 +546,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ],
             ),
           ),
+          if (![Module.settings, Module.cash, Module.reports, Module.statistics, Module.mtn].contains(active) && !(active == Module.persons && selectedPerson != null) && !(active == Module.employees && selectedEmployee != null))
+            Padding(padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 20, 8), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في السجلات', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
           Expanded(
             child: active == Module.settings
                 ? _settingsPage(db)
@@ -584,20 +591,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                           itemBuilder: (context, i) =>
                                               _row(db, rows[i]),
                                         )),
-                                        Padding(
-                                            padding: const EdgeInsets.all(12),
-                                            child: TextField(
-                                                decoration:
-                                                    const InputDecoration(
-                                                        prefixIcon:
-                                                            Icon(Icons.search),
-                                                        hintText:
-                                                            'بحث في السجلات',
-                                                        border:
-                                                            OutlineInputBorder(),
-                                                        isDense: true),
-                                                onChanged: (v) => setState(
-                                                    () => listSearch = v)))
                                       ]);
                                     },
                                   ),
@@ -677,6 +670,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     shamUsd.dispose();
   }
 
+  Future<void> _approvePersonBalances(AppDatabase db) async {
+    final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('اعتماد الأرصدة الافتتاحية للأشخاص'),
+      content: const Text('بعد الاعتماد لن يمكن إدخال أو تعديل الذمم الافتتاحية. تُعدّل الأرصدة بعد ذلك عبر السندات والفواتير.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('اعتماد'))],
+    ));
+    if (confirm == true) { await db.approvePersonOpeningBalances(); if (mounted) setState(() {}); }
+  }
+
+  Future<void> _addGeneralCategory(AppDatabase db, {required bool revenue}) async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: Text(revenue ? 'إضافة نوع إيراد' : 'إضافة نوع مصروف'),
+      content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(labelText: 'اسم النوع', border: OutlineInputBorder())),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')), FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('حفظ'))],
+    ));
+    controller.dispose();
+    if (name == null || name.isEmpty) return;
+    await db.exec('INSERT OR IGNORE INTO ${revenue ? 'revenue_categories' : 'expense_categories'}(name) VALUES(?)', [Variable(name)]);
+    if (mounted) setState(() {});
+  }
+
+  bool _hasMixedPersonBalance(List<Map<String, Object?>> people, Object? personId) {
+    final matches = people.where((person) => person['id'] == personId);
+    if (matches.isEmpty) return false;
+    final person = matches.first;
+    final syp = (person['balance_syp'] as num?)?.toDouble() ?? 0;
+    final usd = (person['balance_usd'] as num?)?.toDouble() ?? 0;
+    return syp.abs() > 0.000001 && usd.abs() > 0.000001;
+  }
+
+  bool _mixedReceiptNeedsRate(List<Map<String, Object?>> people, Object? personId, String currency, String sypAmount, String usdAmount) =>
+      _hasMixedPersonBalance(people, personId) &&
+      (currency == 'USD' ? (double.tryParse(sypAmount) ?? 0) > 0 : (double.tryParse(usdAmount) ?? 0) > 0);
+
   Future<void> _approveStock(AppDatabase db) async {
     if (await db.settingEnabled('stock_approved')) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -718,6 +746,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: subtitle.isEmpty ? null : Text(subtitle),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (active == Module.persons)
+            IconButton(tooltip: 'فتح كشف الحساب', onPressed: () => setState(() { selectedPerson = r['id'] as int; listSearch = ''; }), icon: const Icon(Icons.receipt_long_outlined)),
           if (amount != null) Text('$amount ${r['currency'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold)),
           if ([Module.sales, Module.purchases, Module.returns].contains(active) && ['بيع', 'توريد', 'مرتجع مبيعات', 'مرتجع توريد', 'سماح مبيعات', 'سماح مشتريات'].contains(r['kind'])) ...[
             IconButton(tooltip: 'تعديل الفاتورة', onPressed: () => _editInvoice(db, r), icon: const Icon(Icons.edit_outlined)),
@@ -813,16 +843,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final total = gross - (double.tryParse((settings['discount'] as TextEditingController).text) ?? 0);
       return AlertDialog(
         title: Text('تعديل فاتورة ${invoice['id']}'),
-        content: SizedBox(width: 560, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        content: SizedBox(width: 840, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
           _searchSelect('الشخص', settings, 'person', people.map((p) => [p['id'], p['name']]).toList(), onSelection: () => refresh(() {})),
           DropdownButtonFormField<String>(value: settings['currency'] as String, decoration: const InputDecoration(labelText: 'عملة الفاتورة'), items: const [DropdownMenuItem(value: 'SYP', child: Text('ليرة سورية')), DropdownMenuItem(value: 'USD', child: Text('دولار أمريكي'))], onChanged: (x) => refresh(() => settings['currency'] = x)),
           _input(settings['discount'] as TextEditingController, 'الخصم', numeric: true, onChanged: (_) => refresh(() {})),
-          for (var i = 0; i < lineData.length; i++) Row(children: [
-            Expanded(child: Text('${lineData[i]['name']}')),
-            SizedBox(width: 90, child: _input(lineData[i]['quantity'] as TextEditingController, 'الكمية', numeric: true, onChanged: (_) => refresh(() {}))),
-            SizedBox(width: 100, child: _input(lineData[i]['price'] as TextEditingController, 'السعر', numeric: true, onChanged: (_) => refresh(() {}))),
+          for (var i = 0; i < lineData.length; i++) Card(child: Padding(padding: const EdgeInsets.all(8), child: Row(children: [
+            Expanded(flex: 3, child: Text('${lineData[i]['name']}', style: const TextStyle(fontWeight: FontWeight.w600))),
+            SizedBox(width: 130, child: _input(lineData[i]['quantity'] as TextEditingController, 'الكمية', numeric: true, onChanged: (_) => refresh(() {}))),
+            const SizedBox(width: 8),
+            SizedBox(width: 150, child: _input(lineData[i]['price'] as TextEditingController, 'سعر الوحدة', numeric: true, onChanged: (_) => refresh(() {}))),
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text('${(double.tryParse((lineData[i]['quantity'] as TextEditingController).text) ?? 0) * (double.tryParse((lineData[i]['price'] as TextEditingController).text) ?? 0)}')),
             IconButton(onPressed: () => refresh(() => lineData.removeAt(i)), icon: const Icon(Icons.delete_outline)),
-          ]),
+          ]))),
           _metric('إجمالي الفاتورة', '$gross ${settings['currency']}'),
           _metric('الصافي بعد الخصم', '$total ${settings['currency']}'),
           const SizedBox(height: 8),
@@ -880,6 +912,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Future<void> _editProduct(
       AppDatabase db, Map<String, Object?> product) async {
+    final stockApproved = await db.settingEnabled('stock_approved');
     var units = await db.rows('SELECT * FROM units ORDER BY name');
     if (units.isEmpty) {
       await db.exec("INSERT OR IGNORE INTO units(name) VALUES('قطعة')");
@@ -889,6 +922,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final code = TextEditingController(text: '${product['code'] ?? ''}');
     final cost = TextEditingController(text: '${product['cost_price']}');
     final price = TextEditingController(text: '${product['sale_price']}');
+    final costSyp = TextEditingController(text: '${product['cost_syp'] ?? product['cost_price']}');
+    final priceSyp = TextEditingController(text: '${product['sale_syp'] ?? product['sale_price']}');
+    final costUsd = TextEditingController(text: '${product['cost_usd'] ?? 0}');
+    final priceUsd = TextEditingController(text: '${product['sale_usd'] ?? 0}');
+    final openingQty = TextEditingController(text: '${product['quantity'] ?? 0}');
     final state = <String, Object?>{
       'unit': product['unit_id'],
       'currency': product['currency']
@@ -907,17 +945,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         _input(code, 'الكود / الباركود'),
                         _select('وحدة القياس', state, 'unit',
                             units.map((u) => [u['id'], u['name']]).toList()),
-                        _choice(
-                            'عملة التسعير', state, 'currency', ['SYP', 'USD']),
-                        _input(cost, 'سعر التكلفة', numeric: true),
-                        _input(price, 'سعر البيع', numeric: true),
+                        const Align(alignment: Alignment.centerRight, child: Text('أسعار الليرة السورية', style: TextStyle(fontWeight: FontWeight.bold))),
+                        Row(children: [Expanded(child: _input(costSyp, 'سعر التكلفة', numeric: true)), const SizedBox(width: 8), Expanded(child: _input(priceSyp, 'سعر البيع', numeric: true))]),
+                        const Align(alignment: Alignment.centerRight, child: Text('أسعار الدولار', style: TextStyle(fontWeight: FontWeight.bold))),
+                        Row(children: [Expanded(child: _input(costUsd, 'سعر التكلفة', numeric: true)), const SizedBox(width: 8), Expanded(child: _input(priceUsd, 'سعر البيع', numeric: true))]),
                         const SizedBox(height: 8),
-                        Text(
-                            'الكمية الحالية: ${product['quantity']} — للقراءة فقط',
-                            style: TextStyle(
-                                color: Theme.of(ctx)
-                                    .colorScheme
-                                    .onSurfaceVariant)),
+                        if (!stockApproved) _input(openingQty, 'الكمية الافتتاحية', numeric: true) else Text('الكمية الحالية: ${product['quantity']} — رصيد افتتاحي معتمد', style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
                       ]))),
                   actions: [
                     TextButton(
@@ -934,7 +967,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               unit: unit,
                               currency: '${state['currency']}',
                               cost: double.tryParse(cost.text) ?? 0,
-                              price: double.tryParse(price.text) ?? 0);
+                              price: double.tryParse(price.text) ?? 0,
+                              costSyp: double.tryParse(costSyp.text) ?? 0,
+                              saleSyp: double.tryParse(priceSyp.text) ?? 0,
+                              costUsd: double.tryParse(costUsd.text) ?? 0,
+                              saleUsd: double.tryParse(priceUsd.text) ?? 0,
+                              openingQuantity: stockApproved ? null : (double.tryParse(openingQty.text) ?? 0));
                           if (ctx.mounted) Navigator.pop(ctx, true);
                         },
                         child: const Text('حفظ'))
@@ -945,6 +983,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     code.dispose();
     cost.dispose();
     price.dispose();
+    costSyp.dispose(); priceSyp.dispose(); costUsd.dispose(); priceUsd.dispose();
+    openingQty.dispose();
   }
 
   Widget _cash(
@@ -978,6 +1018,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ],
                 ),
               ),
+              Padding(padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 8), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في حركة الصناديق', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
               Expanded(
                 child: s.data![1].isEmpty
                     ? _empty()
@@ -985,7 +1026,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         Expanded(child: ListView(
                           children: s.data![1].where((r) => r.values.any((v) => '$v'.toLowerCase().contains(listSearch.toLowerCase()))).map((r) => _row(db, r)).toList(),
                         )),
-                        Padding(padding: const EdgeInsets.all(10), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في حركة الصناديق', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v)))
                       ]),
               ),
             ],
@@ -1210,15 +1250,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           Variable(selectedPerson!),
         ]),
         builder: (c, p) {
+          if (p.hasError) return Center(child: Text('تعذر فتح كشف الحساب: ${p.error}'));
           if (!p.hasData)
             return const Center(child: CircularProgressIndicator());
+          if (p.data!.isEmpty) return const Center(child: Text('الشخص غير موجود'));
           final person = p.data!.first;
           return FutureBuilder<List<Map<String, Object?>>>(
             future: db.rows(
-              "SELECT i.id invoice_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END AS amount,i.currency,i.created_at,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || ' • متبقي ' || CASE WHEN i.payment='نقدي' THEN 0 ELSE (i.total-i.first_payment) END || CASE WHEN i.discount>0 THEN ' • خصم ' || i.discount ELSE '' END || CASE WHEN i.first_payment>0 THEN ' • تفاصيل الدفعات: ' || COALESCE((SELECT group_concat(ip.wallet || ': ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' (يعادل ' || ip.invoice_amount || ' ' || i.currency || CASE WHEN ip.exchange_rate IS NOT NULL THEN '، سعر ' || ip.exchange_rate ELSE '' END || ')', '، ') FROM invoice_payments ip WHERE ip.invoice_id=i.id),'') ELSE '' END AS memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END AS balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL invoice_id,v.kind,COALESCE(v.converted_amount,v.amount) amount,CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END currency,v.created_at,COALESCE(v.memo,'') || CASE WHEN v.exchange_rate IS NOT NULL THEN ' • سعر صرف ' || v.exchange_rate || ' • معادل ' || v.converted_amount || ' ' || v.converted_currency ELSE '' END AS memo,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%له%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END AS balance_delta FROM vouchers v WHERE v.person_id=? ORDER BY created_at ASC",
+              "SELECT i.id invoice_id,i.kind,CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END AS amount,i.currency,i.created_at,'فاتورة رقم ' || i.id || ' • إجمالي ' || i.total || ' • مسدد ' || i.first_payment || ' • متبقي ' || CASE WHEN i.payment='نقدي' THEN 0 ELSE (i.total-i.first_payment) END || CASE WHEN i.discount>0 THEN ' • خصم ' || i.discount ELSE '' END || CASE WHEN i.first_payment>0 THEN ' • تفاصيل الدفعات: ' || COALESCE((SELECT group_concat(ip.wallet || ': ' || ip.amount || CASE WHEN ip.wallet LIKE '%_USD' THEN ' USD' ELSE ' SYP' END || ' (يعادل ' || ip.invoice_amount || ' ' || i.currency || CASE WHEN ip.exchange_rate IS NOT NULL THEN '، سعر ' || ip.exchange_rate ELSE '' END || ')', '، ') FROM invoice_payments ip WHERE ip.invoice_id=i.id),'') ELSE '' END AS memo,CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END ELSE -CASE WHEN i.payment='نقدي' THEN 0 ELSE i.total-i.first_payment END END AS balance_delta FROM invoices i WHERE i.person_id=? UNION ALL SELECT NULL invoice_id,v.kind,COALESCE(v.converted_amount,v.amount) amount,CASE WHEN v.exchange_rate IS NOT NULL THEN v.converted_currency ELSE v.currency END currency,v.created_at,COALESCE(v.memo,'') || CASE WHEN v.exchange_rate IS NOT NULL THEN ' • ' || CASE WHEN v.kind LIKE '%قبض%' THEN 'المقبوض' ELSE 'المدفوع' END || ' ' || v.amount || ' ' || v.currency || ' • سعر صرف ' || v.exchange_rate || ' • يخصم/يضاف ' || v.converted_amount || ' ' || v.converted_currency ELSE '' END AS memo,CASE WHEN v.kind LIKE '%قبض%' THEN -COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' AND v.memo LIKE '%له%' THEN COALESCE(v.converted_amount,v.amount) WHEN v.kind='ديون قديمة' THEN -COALESCE(v.converted_amount,v.amount) ELSE COALESCE(v.converted_amount,v.amount) END AS balance_delta FROM vouchers v WHERE v.person_id=? ORDER BY created_at ASC",
               [Variable(selectedPerson!), Variable(selectedPerson!)],
             ),
             builder: (c, s) {
+              if (s.hasError) return Center(child: Text('تعذر تحميل الحركات: ${s.error}'));
               if (!s.hasData)
                 return const Center(child: CircularProgressIndicator());
               return Column(
@@ -1232,9 +1275,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     subtitle: Text(
                       'الرصيد: ${person['balance_syp']} ل.س • ${person['balance_usd']} USD',
                     ),
-                    trailing: IconButton(
-                      tooltip: 'تصدير كشف PDF',
+                    trailing: FilledButton.tonalIcon(
                       onPressed: () async {
+                        try {
                         final settings = await db.rows('SELECT key,value FROM app_settings');
                         final walletTotals = await db.rows("SELECT ip.wallet,SUM(CASE WHEN i.kind IN ('بيع','مرتجع توريد','سماح مشتريات') THEN ip.amount WHEN i.kind IN ('توريد','مرتجع مبيعات','سماح مبيعات') THEN -ip.amount ELSE 0 END) AS amount FROM invoice_payments ip JOIN invoices i ON i.id=ip.invoice_id WHERE i.person_id=? GROUP BY ip.wallet", [Variable(selectedPerson!)]);
                         final invoiceIds = s.data!.where((r)=>r['invoice_id']!=null).map((r)=>r['invoice_id'] as int).toList();
@@ -1249,18 +1292,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           walletTotals: {for (final row in walletTotals) '${row['wallet']}': row['amount']},
                           invoiceItems: invoiceItems,
                         );
+                        } catch (e) {
+                          if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تعذرت معاينة كشف الحساب: ${e.toString().replaceFirst('Exception: ', '')}')));
+                        }
                       },
                       icon: const Icon(Icons.picture_as_pdf),
+                      label: const Text('معاينة الكشف'),
                     ),
                   ),
                   Expanded(
                     child: s.data!.isEmpty
                         ? _empty()
                         : Column(children: [
+                            Padding(padding: const EdgeInsets.all(10), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في كشف الحساب', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
                             Expanded(child: ListView(
                               children: _statementMovementCards(db,s.data!),
                             )),
-                            Padding(padding: const EdgeInsets.all(10), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في كشف الحساب', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v)))
                           ]),
                   ),
                 ],
@@ -1331,10 +1378,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   builder: (c, t) => !t.hasData
                       ? const Center(child: CircularProgressIndicator())
                       : Column(children: [
+                          Padding(padding: const EdgeInsets.all(10), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في سجل العامل', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v))),
                           Expanded(child: ListView(
                             children: t.data!.where((r) => r.values.any((v) => '$v'.toLowerCase().contains(listSearch.toLowerCase()))).map((r) => _row(db, r)).toList(),
                           )),
-                          Padding(padding: const EdgeInsets.all(10), child: TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'بحث في سجل العامل', border: OutlineInputBorder(), isDense: true), onChanged: (v) => setState(() => listSearch = v)))
                         ]),
                 ),
               ),
@@ -1350,8 +1397,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         codeCtrl = TextEditingController(),
         costCtrl = TextEditingController(),
         priceCtrl = TextEditingController(),
+        costSypCtrl = TextEditingController(),
+        priceSypCtrl = TextEditingController(),
+        costUsdCtrl = TextEditingController(),
+        priceUsdCtrl = TextEditingController(),
+        unitPriceCtrl = TextEditingController(),
         qtyCtrl = TextEditingController(),
         amountCtrl = TextEditingController(),
+        receiptSypCtrl = TextEditingController(),
+        receiptUsdCtrl = TextEditingController(),
         discountCtrl = TextEditingController(),
         memoCtrl = TextEditingController(),
         jobCtrl = TextEditingController();
@@ -1367,19 +1421,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final cats = await db.rows(
       'SELECT * FROM expense_categories ORDER BY name',
     );
+    final revenueCats = await db.rows('SELECT * FROM revenue_categories ORDER BY name');
     final employees = await db.rows('SELECT * FROM employees ORDER BY name');
-    final balancesApproved = await db.settingEnabled('balances_approved');
+    final balancesApproved = await db.settingEnabled('person_balances_approved');
     final stockApproved = await db.settingEnabled('stock_approved');
     final state = <String, Object?>{
       'type': 'كلاهما',
       'currency': 'SYP',
       'unit': units.isNotEmpty ? units.first['id'] : null,
       'category': cats.isNotEmpty ? cats.first['id'] : null,
+      'revenueCategory': revenueCats.isNotEmpty ? revenueCats.first['id'] : null,
       'person': people.isNotEmpty ? people.first['id'] : null,
       'employee': employees.isNotEmpty ? employees.first['id'] : null,
       'cashbox': 'GENERAL_SYP',
       'invoicePayments': <Map<String, Object?>>[],
       'kind': 'قبض',
+      'accountCurrency': 'SYP',
       'direction': 'عليه',
       'oldDebtCurrency': 'SYP',
       'returnKind': 'مرتجع مبيعات',
@@ -1387,6 +1444,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       'product': products.isNotEmpty ? products.first['id'] : null,
       'cash': true,
     };
+    if (people.isNotEmpty) {
+      final initialSyp = (people.first['balance_syp'] as num?)?.toDouble() ?? 0;
+      final initialUsd = (people.first['balance_usd'] as num?)?.toDouble() ?? 0;
+      if (initialSyp.abs() < 0.000001 && initialUsd.abs() > 0.000001) state['accountCurrency'] = 'USD';
+    }
     final invoiceItems = <Map<String, Object?>>[];
     final result = await showDialog<bool>(
       context: context,
@@ -1394,7 +1456,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         builder: (ctx, refresh) => AlertDialog(
           title: Text('إضافة ${moduleNames[active]}'),
           content: SizedBox(
-            width: 500,
+            width: [Module.sales, Module.purchases, Module.returns].contains(active) ? 860 : 500,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1439,9 +1501,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       'unit',
                       units.map((u) => [u['id'], u['name']]).toList(),
                     ),
-                    _choice('عملة التسعير', state, 'currency', ['SYP', 'USD']),
-                    _input(costCtrl, 'سعر التكلفة', numeric: true),
-                    _input(priceCtrl, 'سعر البيع', numeric: true),
+                    const Align(alignment: Alignment.centerRight, child: Text('أسعار الليرة السورية', style: TextStyle(fontWeight: FontWeight.bold))),
+                    Row(children: [Expanded(child: _input(costSypCtrl, 'سعر التكلفة', numeric: true)), const SizedBox(width: 8), Expanded(child: _input(priceSypCtrl, 'سعر البيع', numeric: true))]),
+                    const Align(alignment: Alignment.centerRight, child: Text('أسعار الدولار', style: TextStyle(fontWeight: FontWeight.bold))),
+                    Row(children: [Expanded(child: _input(costUsdCtrl, 'سعر التكلفة', numeric: true)), const SizedBox(width: 8), Expanded(child: _input(priceUsdCtrl, 'سعر البيع', numeric: true))]),
                     if (!stockApproved)
                       _input(qtyCtrl, 'الكمية الافتتاحية', numeric: true)
                     else
@@ -1464,26 +1527,72 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       state,
                       'person',
                       people.map((p) => [p['id'], p['name']]).toList(),
+                      onSelection: () {
+                        if (active == Module.vouchers) {
+                          receiptSypCtrl.clear(); receiptUsdCtrl.clear(); amountCtrl.clear(); priceCtrl.clear();
+                          final match = people.where((p) => p['id'] == state['person']);
+                          if (match.isNotEmpty) {
+                            final syp = (match.first['balance_syp'] as num?)?.toDouble() ?? 0;
+                            final usd = (match.first['balance_usd'] as num?)?.toDouble() ?? 0;
+                            if (syp.abs() < 0.000001 && usd.abs() > 0.000001) state['accountCurrency'] = 'USD';
+                            else if (syp.abs() > 0.000001 && usd.abs() < 0.000001) state['accountCurrency'] = 'SYP';
+                          }
+                        }
+                        refresh(() {});
+                      },
                     ),
                   if (active == Module.vouchers) ...[
-                    _choice('نوع السند', state, 'kind', ['قبض', 'دفع']),
-                    _input(amountCtrl, 'المبلغ', numeric: true),
-                    _choice('العملة', state, 'currency', ['SYP', 'USD'], onChanged: (v) => refresh(() => state['cashbox'] = 'GENERAL_${v ?? 'SYP'}')),
+                    _choice('نوع السند', state, 'kind', ['قبض', 'دفع'], onChanged: (value) { if (value == 'دفع') { receiptSypCtrl.clear(); receiptUsdCtrl.clear(); amountCtrl.clear(); } refresh(() {}); }),
+                    if (state['kind'] == 'قبض') ...[
+                      Builder(builder: (_) {
+                        final p = people.where((x) => x['id'] == state['person']);
+                        if (p.isEmpty) return const SizedBox.shrink();
+                        return Card(color: Theme.of(ctx).colorScheme.surfaceContainerHighest, child: Padding(padding: const EdgeInsets.all(12), child: Column(children: [
+                          const Text('رصيد الشخص الحالي', style: TextStyle(fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 4),
+                          Text('${p.first['balance_syp']} ل.س   •   ${p.first['balance_usd']} USD'),
+                        ])));
+                      }),
+                      if (!_hasMixedPersonBalance(people, state['person']))
+                        _choice('سيُخصم القبض من رصيد', state, 'accountCurrency', ['SYP', 'USD'], onChanged: (_) => refresh(() {})),
+                    ],
+                    if (state['kind'] == 'قبض' && _hasMixedPersonBalance(people, state['person'])) ...[
+                      const Align(alignment: Alignment.centerRight, child: Text('وزّع المبلغ المقبوض على رصيدي الشخص', style: TextStyle(fontWeight: FontWeight.bold))),
+                      _input(receiptSypCtrl, 'مبلغ ${state['currency']} المخصص لخفض رصيد الليرة', numeric: true, onChanged: (_) { amountCtrl.text = ((double.tryParse(receiptSypCtrl.text) ?? 0) + (double.tryParse(receiptUsdCtrl.text) ?? 0)).toString(); refresh(() {}); }),
+                      _input(receiptUsdCtrl, 'مبلغ ${state['currency']} المخصص لخفض رصيد الدولار', numeric: true, onChanged: (_) { amountCtrl.text = ((double.tryParse(receiptSypCtrl.text) ?? 0) + (double.tryParse(receiptUsdCtrl.text) ?? 0)).toString(); refresh(() {}); }),
+                      _metric('إجمالي القبض إلى الصندوق ${state['currency']}', '${((double.tryParse(receiptSypCtrl.text) ?? 0) + (double.tryParse(receiptUsdCtrl.text) ?? 0)).toStringAsFixed(2)} ${state['currency']}'),
+                    ] else
+                      _input(amountCtrl, 'المبلغ', numeric: true, onChanged: (_) => refresh(() {})),
+                    _choice('العملة', state, 'currency', ['SYP', 'USD'], onChanged: (v) { if (state['kind'] == 'قبض') { amountCtrl.clear(); receiptSypCtrl.clear(); receiptUsdCtrl.clear(); priceCtrl.clear(); } refresh(() => state['cashbox'] = 'GENERAL_${v ?? 'SYP'}'); }),
                     _choice('الصندوق', state, 'cashbox', _walletOptions('${state['currency']}')),
-                    CheckboxListTile(
+                    if (state['kind'] == 'دفع') CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(
-                          'تحويل إلى ${state['currency'] == 'SYP' ? 'USD' : 'SYP'}'),
+                      title: Text('تحويل إلى ${state['currency'] == 'SYP' ? 'USD' : 'SYP'}'),
                       value: state['rate'] as bool,
-                      onChanged: (v) =>
-                          refresh(() => state['rate'] = v ?? false),
+                      onChanged: (v) => refresh(() => state['rate'] = v ?? false),
                     ),
-                    if (state['rate'] == true)
+                    if ((state['kind'] == 'قبض' && !_hasMixedPersonBalance(people, state['person']) && state['currency'] != state['accountCurrency']) || (state['kind'] == 'قبض' && _mixedReceiptNeedsRate(people, state['person'], '${state['currency']}', receiptSypCtrl.text, receiptUsdCtrl.text)) || (state['kind'] == 'دفع' && state['rate'] == true)) ...[
                       _input(
                         priceCtrl,
                         'سعر الصرف (ل.س لكل دولار)',
                         numeric: true,
+                        onChanged: (_) => refresh(() {}),
                       ),
+                      if (state['kind'] == 'قبض' && !_hasMixedPersonBalance(people, state['person'])) Builder(builder: (_) {
+                        final amount = double.tryParse(amountCtrl.text) ?? 0;
+                        final rate = double.tryParse(priceCtrl.text) ?? 0;
+                        final converted = rate > 0 ? (state['currency'] == 'USD' ? amount * rate : amount / rate) : 0;
+                        return _metric('المبلغ الذي سيُخصم من الرصيد ${state['accountCurrency']}', '${converted.toStringAsFixed(2)} ${state['accountCurrency']}');
+                      }),
+                    ],
+                    if (state['kind'] == 'قبض' && _hasMixedPersonBalance(people, state['person'])) Builder(builder: (_) {
+                      final sypAmount = double.tryParse(receiptSypCtrl.text) ?? 0;
+                      final usdAmount = double.tryParse(receiptUsdCtrl.text) ?? 0;
+                      final rate = double.tryParse(priceCtrl.text) ?? 0;
+                      final sypApplied = state['currency'] == 'USD' ? sypAmount * rate : sypAmount;
+                      final usdApplied = state['currency'] == 'SYP' ? (rate > 0 ? usdAmount / rate : 0) : usdAmount;
+                      return Column(children: [_metric('سيُخصم من رصيد الليرة السورية', '${sypApplied.toStringAsFixed(2)} SYP'), _metric('سيُخصم من رصيد الدولار', '${usdApplied.toStringAsFixed(2)} USD')]);
+                    }),
                     _input(memoCtrl, 'البيان'),
                   ],
                   if (active == Module.expenses) ...[
@@ -1500,6 +1609,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     _input(memoCtrl, 'البيان / السبب'),
                   ],
                   if (active == Module.revenues) ...[
+                    _searchSelect('نوع الإيراد', state, 'revenueCategory', revenueCats.map((p) => [p['id'], p['name']]).toList()),
                     _input(amountCtrl, 'المبلغ', numeric: true),
                     _choice('العملة', state, 'currency', ['SYP', 'USD'], onChanged: (v) => refresh(() => state['cashbox'] = 'GENERAL_${v ?? 'SYP'}')),
                     _choice('الصندوق', state, 'cashbox', _walletOptions('${state['currency']}')),
@@ -1510,23 +1620,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       active == Module.returns) ...[
                     if (active == Module.returns)
                       _choice('نوع المرتجع', state, 'returnKind',
-                          ['مرتجع مبيعات', 'مرتجع مشتريات', 'سماح مبيعات', 'سماح مشتريات']),
-                    _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD']),
+                          ['مرتجع مبيعات', 'مرتجع مشتريات', 'سماح مبيعات', 'سماح مشتريات'], onChanged: (_) { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=['مرتجع مبيعات','سماح مبيعات'].contains(state['returnKind']);unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['sale_usd']:x['cost_usd']):(selling?x['sale_syp']:x['cost_syp'])) ?? 0}';} refresh(() {}); }),
+                    _choice('عملة الفاتورة', state, 'currency', ['SYP', 'USD'], onChanged: (_) { final p = products.where((p) => p['id'] == state['product']); if (p.isNotEmpty) { final x=p.first; final selling=active==Module.sales || ['مرتجع مبيعات','سماح مبيعات'].contains(state['returnKind']); unitPriceCtrl.text='${(state['currency']=='USD' ? (selling ? x['sale_usd'] : x['cost_usd']) : (selling ? x['sale_syp'] : x['cost_syp'])) ?? 0}'; } refresh(() {}); }),
                     _input(discountCtrl, active == Module.sales ? 'خصم ممنوح' : 'خصم مكتسب', numeric: true, onChanged: (_) => refresh(() {})),
                     const Divider(),
                     for (var i = 0; i < invoiceItems.length; i++)
-                      ListTile(
-                        dense: true,
-                        title: Text(
-                          '${invoiceItems[i]['name']} • ${invoiceItems[i]['quantity']} × ${invoiceItems[i]['price']}',
-                        ),
-                        trailing: IconButton(
-                          onPressed: () =>
-                              refresh(() => invoiceItems.removeAt(i)),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ),
-                    _input(qtyCtrl, 'كمية الصنف', numeric: true, onChanged: (_) => refresh(() {})),
+                      Card(child: Padding(padding: const EdgeInsets.all(8), child: Row(children: [
+                        Expanded(flex: 3, child: Text('${invoiceItems[i]['name']}', style: const TextStyle(fontWeight: FontWeight.w600))),
+                        Expanded(child: TextFormField(key: ValueKey('q-$i-${invoiceItems[i]['product']}'), initialValue: '${invoiceItems[i]['quantity']}', keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'الكمية'), onChanged: (v) => refresh(() => invoiceItems[i]['quantity'] = double.tryParse(v) ?? 0))),
+                        const SizedBox(width: 8),
+                        Expanded(child: TextFormField(key: ValueKey('p-$i-${invoiceItems[i]['product']}'), initialValue: '${invoiceItems[i]['price']}', keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'سعر الوحدة'), onChanged: (v) => refresh(() => invoiceItems[i]['price'] = double.tryParse(v) ?? 0))),
+                        Text(' ${(invoiceItems[i]['quantity'] as num) * (invoiceItems[i]['price'] as num)}'),
+                        IconButton(onPressed: () => refresh(() => invoiceItems.removeAt(i)), icon: const Icon(Icons.delete_outline)),
+                      ]))),
+                    Row(children: [Expanded(child: _input(qtyCtrl, 'كمية الصنف', numeric: true, onChanged: (_) => refresh(() {}))), const SizedBox(width: 8), Expanded(child: _input(unitPriceCtrl, 'سعر الوحدة', numeric: true, onChanged: (_) => refresh(() {})))]),
                     _searchSelect(
                       'الصنف • تظهر وحدته',
                       state,
@@ -1534,15 +1641,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       products
                           .map((p) => [p['id'], '${p['name']} (${p['unit']})'])
                           .toList(),
-                      onSelection: () => refresh(() {}),
+                      onSelection: () { final p=products.where((p)=>p['id']==state['product']); if(p.isNotEmpty){final x=p.first;final selling=active==Module.sales||['مرتجع مبيعات','سماح مبيعات'].contains(state['returnKind']);unitPriceCtrl.text='${(state['currency']=='USD'?(selling?x['sale_usd']:x['cost_usd']):(selling?x['sale_syp']:x['cost_syp'])) ?? 0}';} refresh(() {}); },
                     ),
                     if (products.where((p) => p['id'] == state['product']).isNotEmpty) ...[
                       Builder(builder: (_) {
                         final p = products.firstWhere((p) => p['id'] == state['product']);
                         final selling = active == Module.sales || ['مرتجع مبيعات', 'سماح مبيعات'].contains(state['returnKind']);
-                        final unitPrice = selling ? p['sale_price'] as num : p['cost_price'] as num;
+                        final defaultPrice = state['currency']=='USD' ? (selling ? p['sale_usd'] : p['cost_usd']) : (selling ? p['sale_syp'] : p['cost_syp']);
+                        if (unitPriceCtrl.text.isEmpty) unitPriceCtrl.text='${defaultPrice ?? 0}';
+                        final unitPrice = double.tryParse(unitPriceCtrl.text) ?? 0;
                         final q = double.tryParse(qtyCtrl.text) ?? 0;
-                        return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Align(alignment: Alignment.centerRight, child: Text('سعر الوحدة: $unitPrice ${p['currency']}  •  إجمالي البند الحالي: ${q * unitPrice} ${p['currency']}')));
+                        return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Align(alignment: Alignment.centerRight, child: Text('إجمالي البند الحالي: ${q * unitPrice} ${state['currency']}')));
                       }),
                     ],
                     OutlinedButton.icon(
@@ -1555,15 +1664,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         if (p != null && q > 0) {
                           final selling = active == Module.sales ||
                               ['مرتجع مبيعات', 'سماح مبيعات'].contains(state['returnKind']);
-                          final unitPrice =
-                              selling ? p['sale_price'] : p['cost_price'];
+                          final selectedPrice = state['currency']=='USD' ? (selling ? p['sale_usd'] : p['cost_usd']) : (selling ? p['sale_syp'] : p['cost_syp']);
+                          final unitPrice = double.tryParse(unitPriceCtrl.text) ?? (selectedPrice as num? ?? 0).toDouble();
+                          final cost = (state['currency']=='USD' ? p['cost_usd'] : p['cost_syp']) as num? ?? 0;
                           refresh(
                             () => invoiceItems.add({
                               'product': p['id'],
                               'name': p['name'],
                               'quantity': q,
                               'price': unitPrice,
-                              'cost': p['cost_price'],
+                              'cost': cost,
                             }),
                           );
                         }
@@ -1630,10 +1740,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         titleCtrl.text.trim(),
                         codeCtrl.text,
                         selectedUnit,
-                        '${state['currency']}',
-                        double.tryParse(costCtrl.text) ?? 0,
-                        double.tryParse(priceCtrl.text) ?? 0,
+                        'SYP',
+                        double.tryParse(costSypCtrl.text) ?? 0,
+                        double.tryParse(priceSypCtrl.text) ?? 0,
                         stockApproved ? 0 : double.tryParse(qtyCtrl.text) ?? 0,
+                        costSyp: double.tryParse(costSypCtrl.text) ?? 0,
+                        saleSyp: double.tryParse(priceSypCtrl.text) ?? 0,
+                        costUsd: double.tryParse(costUsdCtrl.text) ?? 0,
+                        saleUsd: double.tryParse(priceUsdCtrl.text) ?? 0,
                       );
                       break;
                     case Module.units:
@@ -1655,26 +1769,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       );
                       break;
                     case Module.vouchers:
-                      final rate = state['rate'] == true
+                      final isReceipt = state['kind'] == 'قبض';
+                      final mixedReceipt = isReceipt && _hasMixedPersonBalance(people, state['person']);
+                      final receiptSyp = double.tryParse(receiptSypCtrl.text) ?? 0;
+                      final receiptUsd = double.tryParse(receiptUsdCtrl.text) ?? 0;
+                      final receiptAmount = mixedReceipt ? receiptSyp + receiptUsd : (double.tryParse(amountCtrl.text) ?? 0);
+                      final crossCurrencyReceipt = isReceipt && !mixedReceipt && state['currency'] != state['accountCurrency'];
+                      final mixedNeedsRate = mixedReceipt && (state['currency'] == 'USD' ? receiptSyp > 0 : receiptUsd > 0);
+                      final rate = crossCurrencyReceipt || mixedNeedsRate || state['rate'] == true
                           ? double.tryParse(priceCtrl.text)
                           : null;
-                      if (state['rate'] == true && (rate == null || rate <= 0))
+                      if ((crossCurrencyReceipt || mixedNeedsRate || state['rate'] == true) && (rate == null || rate <= 0))
                         throw Exception('أدخل سعر صرف صحيحاً');
+                      if (isReceipt && receiptAmount <= 0) throw Exception('أدخل مبلغ القبض');
+                      final receiptAllocations = mixedReceipt ? <Map<String, Object?>>[
+                        if (receiptSyp > 0) {'amount': receiptSyp, 'account_currency': 'SYP', 'exchange_rate': state['currency'] == 'SYP' ? null : rate},
+                        if (receiptUsd > 0) {'amount': receiptUsd, 'account_currency': 'USD', 'exchange_rate': state['currency'] == 'USD' ? null : rate},
+                      ] : null;
                       await db.saveVoucher(
                         kind: '${state['kind']}',
                         person: state['person'] as int,
-                        amount: double.tryParse(amountCtrl.text) ?? 0,
+                        amount: receiptAmount,
                         currency: '${state['currency']}',
                         memo: memoCtrl.text,
                         rate: rate,
                         cashbox: '${state['cashbox']}',
+                        accountCurrency: state['kind'] == 'قبض' ? '${state['accountCurrency']}' : null,
+                        receiptAllocations: receiptAllocations,
                       );
                       break;
                     case Module.expenses:
                       var cat = state['category'] as int?;
                       if (notesCtrl.text.trim().isNotEmpty) {
                         await db.exec(
-                          'INSERT INTO expense_categories(name) VALUES(?)',
+                          'INSERT OR IGNORE INTO expense_categories(name) VALUES(?)',
                           [Variable(notesCtrl.text.trim())],
                         );
                         cat = (await db.rows(
@@ -1697,6 +1825,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         double.tryParse(amountCtrl.text) ?? 0,
                         '${state['currency']}',
                         memoCtrl.text,
+                        category: state['revenueCategory'] as int,
                         cashbox: '${state['cashbox']}',
                       );
                       break;
@@ -1748,8 +1877,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       codeCtrl,
       costCtrl,
       priceCtrl,
+      costSypCtrl,
+      priceSypCtrl,
+      costUsdCtrl,
+      priceUsdCtrl,
+      unitPriceCtrl,
       qtyCtrl,
       amountCtrl,
+      receiptSypCtrl,
+      receiptUsdCtrl,
       discountCtrl,
       memoCtrl,
       jobCtrl,

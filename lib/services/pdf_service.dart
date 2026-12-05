@@ -43,15 +43,16 @@ class PdfService {
     String filename,
     String title,
   ) async {
+    final viewport = MediaQuery.sizeOf(context);
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => Dialog(
-        insetPadding: const EdgeInsets.all(24),
+        insetPadding: const EdgeInsets.all(16),
         clipBehavior: Clip.antiAlias,
         child: SizedBox(
-          width: 1100,
-          height: 820,
+          width: (viewport.width - 32).clamp(320.0, 1100.0).toDouble(),
+          height: (viewport.height - 32).clamp(320.0, 820.0).toDouble(),
           child: Column(
             children: [
               Padding(
@@ -120,15 +121,15 @@ class PdfService {
             pw.Text('الملخص المالي', style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D'), letterSpacing: 0, fontFallback: _fallback)),
             pw.SizedBox(height: 6),
             pw.Row(children: [
-              _summaryCard('الرصيد ل.س', '${balances['balance_syp'] ?? 0}', font), pw.SizedBox(width: 8),
-              _summaryCard('الرصيد USD', '${balances['balance_usd'] ?? 0}', font),
+              _summaryCard('الرصيد ل.س', '${balances['balance_syp'] ?? 0}', font, width: 250), pw.SizedBox(width: 8),
+              _summaryCard('الرصيد USD', '${balances['balance_usd'] ?? 0}', font, width: 250),
             ]),
             pw.SizedBox(height: 6),
             pw.Row(children: [
-              _summaryCard('عام • ل.س', '${walletTotals['GENERAL_SYP'] ?? 0}', font), pw.SizedBox(width: 5),
-              _summaryCard('عام • USD', '${walletTotals['GENERAL_USD'] ?? 0}', font), pw.SizedBox(width: 5),
-              _summaryCard('شام كاش • ل.س', '${walletTotals['SHAM_SYP'] ?? 0}', font), pw.SizedBox(width: 5),
-              _summaryCard('شام كاش • USD', '${walletTotals['SHAM_USD'] ?? 0}', font),
+              _summaryCard('عام • ل.س', '${walletTotals['GENERAL_SYP'] ?? 0}', font, width: 122), pw.SizedBox(width: 5),
+              _summaryCard('عام • USD', '${walletTotals['GENERAL_USD'] ?? 0}', font, width: 122), pw.SizedBox(width: 5),
+              _summaryCard('شام كاش • ل.س', '${walletTotals['SHAM_SYP'] ?? 0}', font, width: 122), pw.SizedBox(width: 5),
+              _summaryCard('شام كاش • USD', '${walletTotals['SHAM_USD'] ?? 0}', font, width: 122),
             ]),
           ],
         ],
@@ -149,30 +150,59 @@ class PdfService {
   }
 
   static List<pw.Widget> _statementContent(List<Map<String,Object?>> rows, List<List<Object?>> data, Map<int,List<Map<String,Object?>>> items, pw.Font font) {
-    pw.Table table(List<List<Object?>> values,{bool detail=false,bool header=true})=>pw.Table.fromTextArray(
-      headers: header?(detail?['اسم المادة','الوحدة','الكمية','السعر الإفرادي','الإجمالي']:['التاريخ','النوع','البيان','مدين - عليه','دائن - له','الرصيد التراكمي']):const [],
-      data:values,
-      headerStyle:pw.TextStyle(font:font,fontSize:detail?8:9,color:PdfColors.white,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback),
-      headerDecoration:pw.BoxDecoration(color:detail?const PdfColor.fromInt(0xff47788e):const PdfColor.fromInt(0xff176B87)),
-      cellStyle:pw.TextStyle(font:font,fontSize:detail?8:8,letterSpacing:0,fontFallback:_fallback),
-      cellAlignment:pw.Alignment.centerRight,
-      border:pw.TableBorder(horizontalInside:pw.BorderSide(color:PdfColor.fromHex('#DCE5EB'),width:.5)),
-    );
+    const mainWidths = <double>[66, 62, 175, 62, 62, 85];
+    const detailWidths = <double>[160, 55, 55, 88, 88];
+    pw.Widget cells(List<Object?> values, List<double> widths, {bool header = false, bool detail = false}) =>
+        pw.Container(
+          width: widths.fold<double>(0, (sum, width) => sum + width),
+          decoration: pw.BoxDecoration(
+            color: header ? PdfColor.fromHex(detail ? '#47788E' : '#176B87') : null,
+            border: pw.Border(bottom: pw.BorderSide(color: PdfColor.fromHex('#DCE5EB'), width: .5)),
+          ),
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              for (var index = 0; index < widths.length; index++)
+                pw.Container(
+                  width: widths[index],
+                  padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                  child: pw.Text(
+                    index < values.length ? '${values[index] ?? ''}' : '',
+                    maxLines: header ? 2 : 4,
+                    overflow: pw.TextOverflow.clip,
+                    textAlign: pw.TextAlign.right,
+                    style: pw.TextStyle(
+                      font: font,
+                      fontSize: header ? (detail ? 8 : 9) : 8,
+                      color: header ? PdfColors.white : PdfColors.black,
+                      fontWeight: header ? pw.FontWeight.bold : pw.FontWeight.normal,
+                      letterSpacing: 0,
+                      fontFallback: _fallback,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
     return [
-      pw.Directionality(textDirection:pw.TextDirection.rtl,child:table(const [])),
+      pw.Directionality(textDirection: pw.TextDirection.rtl, child: cells(const ['التاريخ', 'النوع', 'البيان', 'مدين - عليه', 'دائن - له', 'الرصيد التراكمي'], mainWidths, header: true)),
       for(var i=0;i<rows.length;i++)...[
-        pw.Directionality(textDirection:pw.TextDirection.rtl,child:table([data[i]],header:false)),
+        pw.Directionality(textDirection: pw.TextDirection.rtl, child: cells(data[i], mainWidths)),
         if(rows[i]['invoice_id']!=null)...[
           pw.SizedBox(height:3),
           pw.Text('بنود الفاتورة رقم ${rows[i]['invoice_id']}',style:pw.TextStyle(font:font,fontSize:8,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
-          pw.Directionality(textDirection:pw.TextDirection.rtl,child:table((items[rows[i]['invoice_id']]??const[]).map((x)=>[x['name']??'',x['unit']??'',x['quantity']??'',x['unit_price']??'',x['line_total']??'']).toList(),detail:true)),
+          pw.Directionality(textDirection: pw.TextDirection.rtl, child: pw.Column(children: [
+            cells(const ['اسم المادة', 'الوحدة', 'الكمية', 'السعر الإفرادي', 'الإجمالي'], detailWidths, header: true, detail: true),
+            for (final item in items[rows[i]['invoice_id']] ?? const <Map<String, Object?>>[])
+              cells([item['name'], item['unit'], item['quantity'], item['unit_price'], item['line_total']], detailWidths, detail: true),
+          ])),
         ],
         pw.SizedBox(height:4),
       ],
     ];
   }
 
-  static pw.Widget _summaryCard(String label, String value, pw.Font font) => pw.Expanded(child: pw.Container(padding: const pw.EdgeInsets.all(10), decoration: pw.BoxDecoration(color: PdfColor.fromHex('#EEF4F7'), borderRadius: pw.BorderRadius.circular(6)), child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.center, children: [pw.Text(label, style: pw.TextStyle(font: font, fontSize: 9, color: PdfColor.fromHex('#526575'))), pw.SizedBox(height: 4), pw.Text(value, style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D')))])));
+  static pw.Widget _summaryCard(String label, String value, pw.Font font, {required double width}) => pw.Container(width: width, padding: const pw.EdgeInsets.all(10), decoration: pw.BoxDecoration(color: PdfColor.fromHex('#EEF4F7'), borderRadius: pw.BorderRadius.circular(6)), child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.center, children: [pw.Text(label, style: pw.TextStyle(font: font, fontSize: 9, color: PdfColor.fromHex('#526575')), maxLines: 1), pw.SizedBox(height: 4), pw.Text(value, style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D')))]));
 
   static Future<void> showMtnVehiclePreview(BuildContext context,Map<String,Object?> vehicle,Map<String,Object?> stats,List<Map<String,Object?>> jobs,List<Map<String,Object?>> stock,List<Map<String,Object?>> expenses,{Map<String,Object?> center=const{}}) async {
     final font=await _font(),doc=pw.Document(),header=await _centerHeader(center,font);
