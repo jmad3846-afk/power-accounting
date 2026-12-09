@@ -19,6 +19,7 @@ dependencies:
   printing: ^5.14.2
   intl: ^0.20.2
   file_picker: ^8.3.7
+  http: ^1.2.2
 dev_dependencies:
   flutter_test:
     sdk: flutter

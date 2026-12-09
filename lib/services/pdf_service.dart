@@ -204,8 +204,18 @@ class PdfService {
 
   static pw.Widget _summaryCard(String label, String value, pw.Font font, {required double width}) => pw.Container(width: width, padding: const pw.EdgeInsets.all(10), decoration: pw.BoxDecoration(color: PdfColor.fromHex('#EEF4F7'), borderRadius: pw.BorderRadius.circular(6)), child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.center, children: [pw.Text(label, style: pw.TextStyle(font: font, fontSize: 9, color: PdfColor.fromHex('#526575')), maxLines: 1), pw.SizedBox(height: 4), pw.Text(value, style: pw.TextStyle(font: font, fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#123B5D')))]));
 
-  static Future<void> showMtnVehiclePreview(BuildContext context,Map<String,Object?> vehicle,Map<String,Object?> stats,List<Map<String,Object?>> jobs,List<Map<String,Object?>> stock,List<Map<String,Object?>> expenses,{Map<String,Object?> center=const{}}) async {
+  static Future<void> showMtnVehiclePreview(BuildContext context,Map<String,Object?> vehicle,Map<String,Object?> stats,List<Map<String,Object?>> jobs,List<Map<String,Object?>> refuels,List<Map<String,Object?>> stock,List<Map<String,Object?>> expenses,{Map<String,Object?> center=const{}}) async {
     final font=await _font(),doc=pw.Document(),header=await _centerHeader(center,font);
+    final refuelsByJob=<int,List<Map<String,Object?>>>{};
+    for(final refuel in refuels){
+      final jobId=refuel['job_id'];
+      if(jobId is int)refuelsByJob.putIfAbsent(jobId,()=>[]).add(refuel);
+    }
+    String refuelsForJob(Object? jobId){
+      final linked=refuelsByJob[jobId]??const <Map<String,Object?>>[];
+      if(linked.isEmpty)return '—';
+      return linked.map((r)=>'${r['refuel_date']??''} • ${r['quantity']??0}').join('\n');
+    }
     pw.Widget table(List<String> headers,List<List<Object?>> data)=>pw.Directionality(textDirection:pw.TextDirection.rtl,child:pw.Table.fromTextArray(
       headers:headers,data:data,headerStyle:pw.TextStyle(font:font,fontSize:8,color:PdfColors.white,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback),headerDecoration:const pw.BoxDecoration(color:PdfColor.fromInt(0xff176B87)),cellStyle:pw.TextStyle(font:font,fontSize:8,letterSpacing:0,fontFallback:_fallback),cellAlignment:pw.Alignment.centerRight,border:pw.TableBorder(horizontalInside:pw.BorderSide(color:PdfColor.fromHex('#DCE5EB'),width:.5)),
     ));
@@ -217,7 +227,16 @@ class PdfService {
       pw.SizedBox(height:8),
       table(['عدد الرحلات','إجمالي كمية المهمة','إجمالي الدبو','مصاريف ل.س','مصاريف USD','نسبة آخر توزيع','حصة آخر توزيع'],[[stats['trip_count']??0,stats['task_total']??0,stats['dabo_total']??0,stats['expenses_syp']??0,stats['expenses_usd']??0,'${stats['last_ratio']??0}%','${stats['last_share']??0}']]),
       pw.SizedBox(height:12),pw.Text('سجلات المهمات',style:pw.TextStyle(font:font,fontSize:13,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
-      table(['التاريخ','اليوم','السائق','المعاون','كمية المهمة','كمية الدبو','المحاسبة'],jobs.map((j)=>[j['job_date']??'',weekday('${j['job_date']}'),j['driver_name']??'',j['assistant_name']??'',j['task_qty']??0,j['actual_dabol_qty']??0,j['settled']==1?'محاسَب':'غير محاسَب']).toList()),
+      table(['التاريخ','اليوم','السائق','المعاون','كمية المهمة','كمية الدبو','التعبئة','المحاسبة'],jobs.map((j)=>[
+        j['job_date']??'',
+        weekday('${j['job_date']}'),
+        j['driver_name']??'',
+        j['assistant_name']??'',
+        j['task_qty']??0,
+        j['actual_dabol_qty']??0,
+        refuelsForJob(j['id']),
+        j['settled']==1?'محاسَب':'غير محاسَب',
+      ]).toList()),
       pw.SizedBox(height:12),pw.Text('إيرادات المخزون المرتبطة بالمهمات',style:pw.TextStyle(font:font,fontSize:13,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
       table(['المهمة','المادة / المستودع','الكمية','التاريخ'],stock.map((x)=>[x['job_id']??'', '${x['product_name']??''} / ${x['warehouse_name']??''}',x['quantity']??0,x['created_at']??'']).toList()),
       pw.SizedBox(height:12),pw.Text('مصاريف السيارة',style:pw.TextStyle(font:font,fontSize:13,fontWeight:pw.FontWeight.bold,letterSpacing:0,fontFallback:_fallback)),
