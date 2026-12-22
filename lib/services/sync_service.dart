@@ -786,6 +786,7 @@ class SyncService {
         vehicleId: localVehicleId,
         vehicleName: vehicleName,
         channelScope: invoice['channel']?.toString(),
+        notes: notes,
         approvedTotal: approvedTotal,
       );
       await db.recordSyncApproval(
@@ -1018,6 +1019,7 @@ class SyncService {
               amount: amount,
               currency: currencyCode,
               memo: notes,
+              notes: notes,
               cashbox: wallet,
               accountCurrency: type == 'receipt' ? currencyCode : null,
               sourceAccount: sourceAccount,
@@ -2057,7 +2059,7 @@ class SyncService {
     if (date != null) parts.add('تاريخ الإدخال: $date');
     final notes = '${movement['notes'] ?? ''}'.trim();
     if (notes.isNotEmpty) parts.add(notes);
-    return parts.join(' • ');
+    return ReportDate.cleanNoteTimestamps(parts.join(' • '));
   }
 
   Future<int> _latestId(String table) async {
